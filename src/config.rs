@@ -283,6 +283,27 @@ impl Default for Keys {
     }
 }
 
+/// Billable time tracking.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Billing {
+    /// Billable hours to aim for each week (Monday to Sunday). 0 turns the
+    /// goal off.
+    pub weekly_goal_h: f64,
+    /// Each block is billed rounded to the nearest this many minutes. 0
+    /// bills the exact time.
+    pub round_min: u32,
+}
+
+impl Default for Billing {
+    fn default() -> Self {
+        Billing {
+            weekly_goal_h: 30.0,
+            round_min: 15,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -291,6 +312,7 @@ pub struct Config {
     pub notifications: Notifications,
     pub sounds: Sounds,
     pub keys: Keys,
+    pub billing: Billing,
     /// Colour overrides applied on top of the chosen theme, e.g.
     /// `accent = "#ff8800"`.
     pub overrides: BTreeMap<String, String>,

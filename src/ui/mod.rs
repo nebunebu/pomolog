@@ -1,5 +1,6 @@
 pub mod analytics;
 pub mod app;
+pub mod billing;
 pub mod board;
 pub mod calendar;
 pub mod habits;

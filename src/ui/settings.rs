@@ -119,6 +119,24 @@ impl App {
                 }
                 self.set.habit_hour = v;
             }
+            Field::SetBillGoal => {
+                if let Some(h) = v
+                    .trim()
+                    .replace(',', ".")
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|h| (0.0..=168.0).contains(h))
+                {
+                    self.cfg.billing.weekly_goal_h = h;
+                }
+                self.set.bill_goal = v;
+            }
+            Field::SetBillRound => {
+                if let Some(n) = whole(&v, 60) {
+                    self.cfg.billing.round_min = n;
+                }
+                self.set.bill_round = v;
+            }
             Field::Override(key) => {
                 let trimmed = v.trim();
                 if trimmed.is_empty() {
@@ -608,9 +626,25 @@ impl App {
         ]
         .spacing(p.u * 1.5);
 
+        let billing = column![
+            row![
+                num("WEEKLY GOAL (HOURS)", &s.bill_goal, Field::SetBillGoal),
+                num("ROUND EACH BLOCK TO (MIN)", &s.bill_round, Field::SetBillRound),
+            ]
+            .spacing(p.u * 1.5)
+            .wrap()
+            .vertical_spacing(p.u),
+            style::dim(
+                p,
+                "Weeks run Monday to Sunday. Blocks are rounded to the nearest step; 0 bills the exact time. A goal of 0 turns it off."
+            )
+            .size(12),
+        ]
+        .spacing(p.u * 1.25);
+
         let help = column![
-            style::dim(p, "Space starts and pauses · Ctrl+K opens commands · Ctrl+1…7 switches view · Esc closes").size(12),
-            style::dim(p, "From a terminal or keybind: pomolog toggle | skip | abandon | show | status --json | add \"Task\" --due fri")
+            style::dim(p, "Space starts and pauses · Ctrl+K opens commands · Ctrl+1…8 switches view · Esc closes").size(12),
+            style::dim(p, "From a terminal or keybind: pomolog toggle | skip | abandon | show | status --json | add \"Task\" --due fri | bill toggle")
                 .size(12),
         ]
         .spacing(4);
@@ -621,6 +655,7 @@ impl App {
         }
         body = body
             .push(section(p, "TIMER", timer))
+            .push(section(p, "BILLING", billing))
             .push(section(p, "APPEARANCE", look))
             .push(section(p, "NOTIFICATIONS", notes))
             .push(section(p, "SOUNDS", sounds))

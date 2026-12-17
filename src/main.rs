@@ -31,7 +31,7 @@ enum Cmd {
     Abandon,
     /// Show the window, optionally on a given view
     Show {
-        /// today, timer, board, calendar, habits, analytics or settings
+        /// today, timer, board, calendar, habits, analytics, billing or settings
         view: Option<String>,
     },
     /// Quit the running instance
@@ -85,6 +85,90 @@ enum Cmd {
         #[command(subcommand)]
         cmd: CalendarCmd,
     },
+    /// Billable time: start and stop blocks, note what you did, export
+    Bill {
+        #[command(subcommand)]
+        cmd: BillCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum BillCmd {
+    /// Start a billable block
+    Start,
+    /// Stop the running block
+    Stop,
+    /// Start a block, or stop the running one (for a window manager key)
+    Toggle,
+    /// Show the running block and this week's hours
+    Status {
+        /// Machine-readable output, for bars and scripts
+        #[arg(long)]
+        json: bool,
+    },
+    /// Note a task done in the running block (or the last one, if none runs)
+    Add {
+        #[arg(required = true)]
+        task: Vec<String>,
+    },
+    /// Log a finished block by hand: `bill log 9:00 9:45 --task "Client call"`
+    Log {
+        /// Start time: 9:00, 9am, 14:30
+        from: String,
+        /// End time; one before the start runs past midnight
+        to: String,
+        /// Day it started; defaults to today. A weekday name means the last one
+        #[arg(long)]
+        date: Option<String>,
+        /// A task done in it; can be given more than once
+        #[arg(long = "task")]
+        tasks: Vec<String>,
+    },
+    /// List blocks with per-day totals (this week by default)
+    List {
+        #[command(flatten)]
+        range: BillRange,
+    },
+    /// Remove a block by the id `bill list` shows
+    Rm { id: i64 },
+    /// Write a timesheet as CSV (the default) or printable HTML
+    Export {
+        #[command(flatten)]
+        range: BillRange,
+        /// Printable HTML instead of CSV
+        #[arg(long)]
+        html: bool,
+        /// File to write; standard output if left out
+        #[arg(short, long)]
+        output: Option<String>,
+    },
+}
+
+#[derive(Args)]
+struct BillRange {
+    /// First day; defaults to the Monday of this week
+    #[arg(long)]
+    from: Option<String>,
+    /// Last day; defaults to the Sunday of the first day's week
+    #[arg(long)]
+    to: Option<String>,
+    /// Last week instead of this one
+    #[arg(long, conflicts_with_all = ["from", "to"])]
+    last: bool,
+}
+
+impl BillRange {
+    fn resolve(
+        &self,
+        today: chrono::NaiveDate,
+    ) -> Result<(chrono::NaiveDate, chrono::NaiveDate), String> {
+        let today = if self.last {
+            today - chrono::Duration::weeks(1)
+        } else {
+            today
+        };
+        cli::bill_range(self.from.as_deref(), self.to.as_deref(), today)
+    }
 }
 
 #[derive(Args)]
@@ -223,13 +307,14 @@ enum CalendarCmd {
     },
 }
 
-const VIEWS: [&str; 7] = [
+const VIEWS: [&str; 8] = [
     "today",
     "timer",
     "board",
     "calendar",
     "habits",
     "analytics",
+    "billing",
     "settings",
 ];
 
@@ -301,7 +386,9 @@ fn main() -> ExitCode {
 fn report(result: Result<String, String>) -> ExitCode {
     match result {
         Ok(msg) => {
-            println!("{msg}");
+            if !msg.is_empty() {
+                println!("{msg}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -318,7 +405,13 @@ fn data_command(cmd: Cmd) -> Result<String, String> {
         .map_err(|e| format!("could not open {}: {e}", config::db_path().display()))?;
     let now = chrono::Local::now().naive_local();
     let today = now.date();
-    let twelve = config::Config::load().0.appearance.clock == config::Clock::H12;
+    let cfg = config::Config::load().0;
+    let twelve = cfg.appearance.clock == config::Clock::H12;
+    let bill = cli::BillCfg {
+        goal_h: cfg.billing.weekly_goal_h,
+        round_min: cfg.billing.round_min,
+        twelve_hour: twelve,
+    };
     match cmd {
         Cmd::Add {
             title,
@@ -394,6 +487,43 @@ fn data_command(cmd: Cmd) -> Result<String, String> {
                 cli::add_calendar(&db, &name, color.as_deref(), tz.as_deref())
             }
             CalendarCmd::Rm { name, force } => cli::remove_calendar(&mut db, &name, force),
+        },
+        Cmd::Bill { cmd } => match cmd {
+            BillCmd::Start => cli::bill_start(&db, now, bill),
+            BillCmd::Stop => cli::bill_stop(&db, now, bill),
+            BillCmd::Toggle => cli::bill_toggle(&db, now, bill),
+            BillCmd::Status { json } => cli::bill_status(&db, now, bill, json),
+            BillCmd::Add { task } => cli::bill_add(&db, &[task.join(" ")], now, bill),
+            BillCmd::Log {
+                from,
+                to,
+                date,
+                tasks,
+            } => cli::bill_log(&db, &from, &to, date.as_deref(), &tasks, now, bill),
+            BillCmd::List { range } => {
+                let (from, to) = range.resolve(today)?;
+                cli::bill_list(&db, from, to, now, bill)
+            }
+            BillCmd::Rm { id } => cli::bill_remove(&db, id),
+            BillCmd::Export {
+                range,
+                html,
+                output,
+            } => {
+                let (from, to) = range.resolve(today)?;
+                let text = cli::bill_export(&db, from, to, html, now, bill)?;
+                match output {
+                    Some(path) => {
+                        std::fs::write(&path, text)
+                            .map_err(|e| format!("could not write {path}: {e}"))?;
+                        Ok(format!("wrote {path} ({from} to {to})"))
+                    }
+                    None => {
+                        print!("{text}");
+                        Ok(String::new())
+                    }
+                }
+            }
         },
         // The timer and window commands are handled by the caller.
         _ => Err("that command needs the running app".into()),

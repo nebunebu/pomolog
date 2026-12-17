@@ -5,7 +5,7 @@
 use crate::core::db::Db;
 use crate::core::intake::{self, Added, Intake};
 use crate::core::model::{Calendar, DEFAULT_CALENDAR, Id, Item, ItemKind, ItemText, Recur};
-use crate::core::{dates, ics, recur, tz};
+use crate::core::{billing, dates, ics, recur, tz};
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use serde_json::json;
 
@@ -397,6 +397,297 @@ pub fn remove_calendar(db: &mut Db, name: &str, force: bool) -> Out {
         "removed the calendar \"{}\" and {n} item(s)",
         cal.name
     ))
+}
+
+// ---- billable time ----
+
+/// Billing settings the commands need.
+#[derive(Debug, Clone, Copy)]
+pub struct BillCfg {
+    pub goal_h: f64,
+    pub round_min: u32,
+    pub twelve_hour: bool,
+}
+
+fn week_line(db: &Db, now: NaiveDateTime, c: BillCfg) -> Result<String, String> {
+    let ws = dates::week_start(now.date());
+    let blocks = billing::blocks_between(db, ws, ws + Duration::days(6)).map_err(db_err)?;
+    let t = billing::totals(&blocks, now, c.round_min);
+    let mut s = format!("{} h this week", billing::fmt_h(t.rounded_h));
+    if c.goal_h > 0.0 {
+        let left = (c.goal_h - t.rounded_h).max(0.0);
+        s = format!(
+            "{} / {} h this week, {} h to go",
+            billing::fmt_h(t.rounded_h),
+            billing::fmt_h(c.goal_h),
+            billing::fmt_h(left)
+        );
+    }
+    Ok(s)
+}
+
+fn hm(t: NaiveDateTime, twelve: bool) -> String {
+    dates::fmt_time(t.time(), twelve)
+}
+
+pub fn bill_start(db: &Db, now: NaiveDateTime, c: BillCfg) -> Out {
+    match billing::start(db, now).map_err(db_err)? {
+        Some(_) => Ok(format!("billing started at {}", hm(now, c.twelve_hour))),
+        None => Err("a billable block is already running (`pomolog bill stop` ends it)".into()),
+    }
+}
+
+pub fn bill_stop(db: &Db, now: NaiveDateTime, c: BillCfg) -> Out {
+    let Some(b) = billing::stop(db, now).map_err(db_err)? else {
+        return Err("no billable block is running".into());
+    };
+    Ok(stopped_text(db, &b, now, c))
+}
+
+fn stopped_text(db: &Db, b: &billing::Block, now: NaiveDateTime, c: BillCfg) -> String {
+    let s = b.duration_s(now);
+    let mut out = format!(
+        "stopped: {}–{}, {} → {} h",
+        hm(b.started_at, c.twelve_hour),
+        hm(b.ended_at.unwrap_or(now), c.twelve_hour),
+        dates::human(s),
+        billing::fmt_h(billing::rounded_h(s, c.round_min))
+    );
+    for t in &b.tasks {
+        out.push_str(&format!("\n  - {t}"));
+    }
+    let suggested: Vec<String> = billing::suggest_tasks(db, b, now)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| !b.tasks.iter().any(|x| x.eq_ignore_ascii_case(t)))
+        .collect();
+    if !suggested.is_empty() {
+        out.push_str(&format!(
+            "\nfocused on during it: {} (add with `pomolog bill add`)",
+            suggested.join(", ")
+        ));
+    }
+    if let Ok(w) = week_line(db, now, c) {
+        out.push_str(&format!("\n{w}"));
+    }
+    out
+}
+
+pub fn bill_toggle(db: &Db, now: NaiveDateTime, c: BillCfg) -> Out {
+    match billing::toggle(db, now).map_err(db_err)? {
+        billing::Toggled::Started(_) => {
+            Ok(format!("billing started at {}", hm(now, c.twelve_hour)))
+        }
+        billing::Toggled::Stopped(b) => Ok(stopped_text(db, &b, now, c)),
+    }
+}
+
+/// Adds task lines to the running block, or, with none running, to the
+/// block that started last.
+pub fn bill_add(db: &Db, tasks: &[String], now: NaiveDateTime, c: BillCfg) -> Out {
+    let target = match billing::running(db).map_err(db_err)? {
+        Some(b) => Some(b),
+        None => db
+            .conn
+            .query_row(
+                "SELECT id FROM bill_blocks ORDER BY started_at DESC, id DESC LIMIT 1",
+                [],
+                |r| r.get::<_, Id>(0),
+            )
+            .ok()
+            .and_then(|id| billing::block(db, id).ok().flatten()),
+    };
+    let Some(b) = target else {
+        return Err("there is no billable block yet; `pomolog bill start` starts one".into());
+    };
+    let tasks: Vec<&String> = tasks.iter().filter(|t| !t.trim().is_empty()).collect();
+    if tasks.is_empty() {
+        return Err("give the task to add, e.g. `pomolog bill add \"Reviewed PR\"`".into());
+    }
+    for t in &tasks {
+        billing::add_task(db, b.id, t).map_err(db_err)?;
+    }
+    let which = if b.running() {
+        "the running block".to_string()
+    } else {
+        format!(
+            "the block of {} {}–{}",
+            b.day().format("%a %-d %b"),
+            hm(b.started_at, c.twelve_hour),
+            hm(b.ended_at.unwrap_or(now), c.twelve_hour)
+        )
+    };
+    Ok(format!("added {} task(s) to {which}", tasks.len()))
+}
+
+/// Logs a finished block by hand.
+pub fn bill_log(
+    db: &Db,
+    from: &str,
+    to: &str,
+    date: Option<&str>,
+    tasks: &[String],
+    now: NaiveDateTime,
+    c: BillCfg,
+) -> Out {
+    let today = now.date();
+    let day = match date {
+        Some(d) => billing::parse_day(d, today)
+            .ok_or_else(|| format!("could not read the date \"{d}\""))?,
+        None => today,
+    };
+    let start =
+        dates::parse_time(from).ok_or_else(|| format!("could not read the time \"{from}\""))?;
+    let end = dates::parse_time(to).ok_or_else(|| format!("could not read the time \"{to}\""))?;
+    let start = day.and_time(start);
+    // An end before the start runs past midnight.
+    let mut end = day.and_time(end);
+    if end <= start {
+        end += Duration::days(1);
+    }
+    let id = billing::insert(db, start, end, tasks).map_err(db_err)?;
+    let s = (end - start).num_seconds();
+    let mut out = format!(
+        "logged {} {}–{}, {} → {} h [#{id}]",
+        day.format("%a %-d %b"),
+        hm(start, c.twelve_hour),
+        hm(end, c.twelve_hour),
+        dates::human(s),
+        billing::fmt_h(billing::rounded_h(s, c.round_min))
+    );
+    if let Ok(w) = week_line(db, now, c) {
+        out.push_str(&format!("\n{w}"));
+    }
+    Ok(out)
+}
+
+pub fn bill_status(db: &Db, now: NaiveDateTime, c: BillCfg, json: bool) -> Out {
+    let running = billing::running(db).map_err(db_err)?;
+    let ws = dates::week_start(now.date());
+    let blocks = billing::blocks_between(db, ws, ws + Duration::days(6)).map_err(db_err)?;
+    let t = billing::totals(&blocks, now, c.round_min);
+    if json {
+        return Ok(json!({
+            "running": running.is_some(),
+            "started_at": running.as_ref().map(|b| b.started_at.to_string()),
+            "elapsed_s": running.as_ref().map_or(0, |b| b.duration_s(now)),
+            "tasks": running.as_ref().map(|b| b.tasks.clone()).unwrap_or_default(),
+            "week_h": t.rounded_h,
+            "week_exact_s": t.exact_s,
+            "goal_h": c.goal_h,
+        })
+        .to_string());
+    }
+    let mut out = match &running {
+        Some(b) => {
+            let mut s = format!(
+                "billing since {} ({})",
+                hm(b.started_at, c.twelve_hour),
+                dates::clock(b.duration_s(now))
+            );
+            for t in &b.tasks {
+                s.push_str(&format!("\n  - {t}"));
+            }
+            s
+        }
+        None => "not billing".to_string(),
+    };
+    out.push_str(&format!("\n{}", week_line(db, now, c)?));
+    Ok(out)
+}
+
+pub fn bill_list(db: &Db, from: NaiveDate, to: NaiveDate, now: NaiveDateTime, c: BillCfg) -> Out {
+    let blocks = billing::blocks_between(db, from, to).map_err(db_err)?;
+    if blocks.is_empty() {
+        return Ok("no billable time in that range".into());
+    }
+    let mut lines = Vec::new();
+    let days = billing::by_day(&blocks, now, c.round_min);
+    for (d, t) in &days {
+        lines.push(format!(
+            "{}  {} h (exact {} → {} h)",
+            d.format("%a %-d %b"),
+            billing::fmt_h(t.rounded_h),
+            dates::human(t.exact_s),
+            billing::fmt_h(t.exact_rounded_h(c.round_min))
+        ));
+        for b in blocks.iter().filter(|b| b.day() == *d) {
+            let s = b.duration_s(now);
+            let end = match b.ended_at {
+                Some(e) => hm(e, c.twelve_hour),
+                None => "now".into(),
+            };
+            lines.push(format!(
+                "  [#{}] {}–{}  {}  {} h{}",
+                b.id,
+                hm(b.started_at, c.twelve_hour),
+                end,
+                dates::human(s),
+                billing::fmt_h(billing::rounded_h(s, c.round_min)),
+                if b.tasks.is_empty() {
+                    String::new()
+                } else {
+                    format!("  {}", b.tasks.join("; "))
+                }
+            ));
+        }
+    }
+    let t = billing::totals(&blocks, now, c.round_min);
+    lines.push(format!(
+        "total  {} h (exact {} → {} h)",
+        billing::fmt_h(t.rounded_h),
+        dates::human(t.exact_s),
+        billing::fmt_h(t.exact_rounded_h(c.round_min))
+    ));
+    Ok(lines.join("\n"))
+}
+
+/// Removes a block by the id `bill list` shows.
+pub fn bill_remove(db: &Db, id: Id) -> Out {
+    if billing::block(db, id).map_err(db_err)?.is_none() {
+        return Err(format!("there is no billable block #{id}"));
+    }
+    billing::delete(db, id).map_err(db_err)?;
+    Ok(format!("removed block #{id}"))
+}
+
+/// The range for list and export: a week by default.
+pub fn bill_range(
+    from: Option<&str>,
+    to: Option<&str>,
+    today: NaiveDate,
+) -> Result<(NaiveDate, NaiveDate), String> {
+    let read = |s: &str| {
+        billing::parse_day(s, today).ok_or_else(|| format!("could not read the date \"{s}\""))
+    };
+    let from = match from {
+        Some(s) => read(s)?,
+        None => dates::week_start(today),
+    };
+    let to = match to {
+        Some(s) => read(s)?,
+        None => dates::week_start(from) + Duration::days(6),
+    };
+    if to < from {
+        return Err("the end of the range is before its start".into());
+    }
+    Ok((from, to))
+}
+
+pub fn bill_export(
+    db: &Db,
+    from: NaiveDate,
+    to: NaiveDate,
+    html: bool,
+    now: NaiveDateTime,
+    c: BillCfg,
+) -> Out {
+    let blocks = billing::blocks_between(db, from, to).map_err(db_err)?;
+    Ok(if html {
+        billing::export_html(&blocks, from, to, now, c.round_min)
+    } else {
+        billing::export_csv(&blocks, now, c.round_min)
+    })
 }
 
 #[cfg(test)]

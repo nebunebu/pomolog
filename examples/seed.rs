@@ -370,6 +370,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
 
+    // ---- billable time: weekday blocks over the last ten weeks ----
+    use pomolog::core::billing;
+    let jobs = [
+        "Client call",
+        "Fix login redirect",
+        "Review pull requests",
+        "Write migration for invoices",
+        "Deploy staging",
+        "Profile slow report query",
+        "Update API docs",
+        "Pair on search filters",
+    ];
+    for back in 1..70i64 {
+        let day = today - Duration::days(back);
+        if day.weekday().num_days_from_monday() >= 5 {
+            continue;
+        }
+        let mut start = at(day, 8, 30) + Duration::minutes(rng.below(40) as i64);
+        for _ in 0..(2 + rng.below(3)) {
+            let mins = 35 + rng.below(140) as i64;
+            let end = start + Duration::minutes(mins);
+            if end.date() != day || end.time() > NaiveTime::from_hms_opt(19, 0, 0).unwrap() {
+                break;
+            }
+            let n = 1 + rng.below(3) as usize;
+            let tasks: Vec<String> = (0..n)
+                .map(|_| jobs[rng.below(jobs.len() as u64) as usize].to_string())
+                .fold(Vec::new(), |mut v, t| {
+                    if !v.contains(&t) {
+                        v.push(t);
+                    }
+                    v
+                });
+            billing::insert(&db, start, end, &tasks)?;
+            start = end + Duration::minutes(10 + rng.below(50) as i64);
+        }
+    }
+    let now = Local::now().naive_local();
+    if now.time() > NaiveTime::from_hms_opt(9, 30, 0).unwrap() {
+        billing::insert(
+            &db,
+            at(today, 8, 52),
+            at(today, 9, 37),
+            &["Client call".into(), "Review pull requests".into()],
+        )?;
+        billing::start(&db, now - Duration::minutes(25))?;
+    }
+
     println!("seeded {}", path.display());
     Ok(())
 }

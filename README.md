@@ -30,6 +30,11 @@ you where the time went. A native Linux app written in Rust.
   focus-linked habits that tick themselves off from logged focus time.
   Rest days, holidays and a few skips a month keep one bad day from ending
   a long chain.
+- **Billing**: a count-up timer for billable work, separate from the
+  pomodoro timer (both can run at once). Each block keeps its exact start
+  and end; note what you did during it or afterwards. Blocks are billed to
+  the nearest 15 minutes, a weekly goal (30 h by default) shows on Today,
+  Timer and the tray, and a week exports as CSV or a printable timesheet.
 - **Analytics**: focus per day, by task, tag and board, time of day,
   estimate accuracy, interruption reasons, a year heatmap.
 - **Themes**: follows your GTK or Qt colours by default and updates when
@@ -205,6 +210,33 @@ names as the options: `{"title": "Book club", "date": "Jan 5"}`. Options on
 the command line fill in what an entry leaves out. Importing a file again adds
 nothing.
 
+### Billable time
+
+```sh
+pomolog bill start                     # or `bill toggle`, for a compositor key
+pomolog bill add "Fixed login redirect"  # to the running block, else the last one
+pomolog bill stop                      # prints the block and the week so far
+pomolog bill status [--json]
+pomolog bill log 9:00 9:45 --date mon --task "Client call" --task "Review PR"
+pomolog bill list [--last | --from mon --to fri]
+pomolog bill rm 12                     # id from `bill list`
+pomolog bill export --last -o week.csv
+pomolog bill export --from 2026-12-01 --to 2026-12-31 --html -o december.html
+```
+
+Each block is billed rounded to the nearest step; day and week totals show
+both the sum of the rounded blocks (what counts toward the goal) and the
+exact total rounded once. A block belongs to the day it started on, weeks run
+Monday to Sunday, and weekday names (`--date mon`) mean the last such day. A
+block running for three hours or past midnight sends one "still billing?"
+notification; nothing stops it by itself.
+
+```toml
+[billing]
+weekly_goal_h = 30   # 0 turns the goal off
+round_min = 15       # 0 bills the exact time
+```
+
 ### Dates, times and zones
 
 Dates accept `2026-12-01`, `today`, `tomorrow`, a weekday name (the next one),
@@ -220,7 +252,7 @@ calendar can have a zone of its own, which new items in it take.
 ### Keyboard
 
 In the app: Space starts and pauses, Ctrl+K opens the command palette,
-Ctrl+1 to Ctrl+7 switch views, Esc closes dialogs and zen mode.
+Ctrl+1 to Ctrl+8 switch views, Esc closes dialogs and zen mode.
 
 Global shortcuts come from your compositor. Hyprland, for example:
 
@@ -235,7 +267,7 @@ Outside text fields, single letters move around. `?` lists them all.
 
 | Where | Keys |
 |---|---|
-| Anywhere | `g` then `d` `t` `b` `c` `h` `a` `s` for Today, Timer, Board, Calendar, Habits, Analytics, Settings; `:` palette; `/` search the board |
+| Anywhere | `g` then `d` `t` `b` `c` `h` `a` `w` `s` for Today, Timer, Board, Calendar, Habits, Analytics, Billing, Settings; `B` start or stop billing; `:` palette; `/` search the board |
 | Calendar | `h` `l` day, `j` `k` week, `H` `L` month, `t` today, `m` `w` month or week view, `a` `d` `n` new appointment, deadline, note, Enter opens the day's first item |
 | Board | `h` `l` list, `j` `k` card, `H` `L` move the card across, `J` `K` move it down or up, `o` add a card, Enter open, `s` start focusing on it |
 | Habits | `j` `k` habit, `x` tick it for today, Enter edit |

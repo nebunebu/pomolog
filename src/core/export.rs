@@ -16,6 +16,8 @@ const TABLES: &[&str] = &[
     "items",
     "habits",
     "habit_entries",
+    "bill_blocks",
+    "bill_tasks",
 ];
 
 const DEFAULT_CALENDAR_SQL: &str = "INSERT OR IGNORE INTO calendars(id,name) VALUES(1,'Personal')";

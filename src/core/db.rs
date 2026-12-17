@@ -9,6 +9,7 @@ pub type Result<T> = rusqlite::Result<T>;
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_init.sql"),
     include_str!("migrations/0002_calendars.sql"),
+    include_str!("migrations/0003_billing.sql"),
 ];
 
 pub struct Db {

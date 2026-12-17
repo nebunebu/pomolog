@@ -1,6 +1,7 @@
 //! Application state, messages and the update loop. The views live in the
 //! sibling modules as further `impl App` blocks.
 
+use super::billing::{BillEdit, BillMsg, BillUi};
 use super::style::{self, P};
 use crate::bridge::{self, Command, Status};
 use crate::config::{self, Config};
@@ -30,17 +31,19 @@ pub enum View {
     Calendar,
     Habits,
     Analytics,
+    Billing,
     Settings,
 }
 
 impl View {
-    pub const ALL: [View; 7] = [
+    pub const ALL: [View; 8] = [
         View::Today,
         View::Timer,
         View::Board,
         View::Calendar,
         View::Habits,
         View::Analytics,
+        View::Billing,
         View::Settings,
     ];
     pub fn label(self) -> &'static str {
@@ -51,6 +54,7 @@ impl View {
             View::Calendar => "Calendar",
             View::Habits => "Habits",
             View::Analytics => "Analytics",
+            View::Billing => "Billing",
             View::Settings => "Settings",
         }
     }
@@ -62,6 +66,7 @@ impl View {
             View::Calendar => "calendar",
             View::Habits => "habits",
             View::Analytics => "analytics",
+            View::Billing => "billing",
             View::Settings => "settings",
         }
     }
@@ -120,6 +125,17 @@ pub enum Field {
     SetHabitHour,
     SetThemeName,
     Override(&'static str),
+    /// The task field under the running billable block.
+    BillTask,
+    BillDate,
+    BillStart,
+    BillEnd,
+    BillNewTask,
+    BillFrom,
+    BillTo,
+    BillFolder,
+    SetBillGoal,
+    SetBillRound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +175,7 @@ pub enum ConfirmAction {
     DeleteHabit(Id),
     DeleteCard(Id),
     DeleteCalendar(Id),
+    DeleteBlock(Id),
     ImportData,
     WipeData,
 }
@@ -299,6 +316,7 @@ pub enum Modal {
         query: String,
     },
     Calendar(CalendarEdit),
+    Bill(BillEdit),
     /// The list of keyboard shortcuts.
     Keys,
 }
@@ -324,6 +342,7 @@ pub enum Action {
     /// Free text for the intake: a card, an appointment, a deadline or a note.
     Intake(String),
     Theme(String),
+    BillToggle,
 }
 
 #[derive(Debug, Clone)]
@@ -346,6 +365,7 @@ pub enum Message {
     Ask(ConfirmAction),
     Run(Action),
     Noop,
+    Bill(BillMsg),
 
     // Timer
     TimerToggle,
@@ -450,6 +470,8 @@ pub struct SettingsUi {
     pub export_path: String,
     pub import_path: String,
     pub overrides: BTreeMap<String, String>,
+    pub bill_goal: String,
+    pub bill_round: String,
     pub themes: Vec<String>,
     pub config_error: Option<String>,
 }
@@ -468,7 +490,7 @@ pub struct App {
     last_status: Status,
     window: Option<window::Id>,
     /// False in tests: nothing is written or sent outside the database.
-    live: bool,
+    pub(super) live: bool,
     /// Logical size of the window, for choosing a layout.
     pub size: iced::Size,
 
@@ -529,6 +551,7 @@ pub struct App {
     pub habit_qty: HashMap<Id, String>,
     pub ana: Analytics,
     pub set: SettingsUi,
+    pub bill: BillUi,
 }
 
 pub(super) fn now() -> NaiveDateTime {
@@ -661,6 +684,7 @@ impl App {
                 config_error,
                 ..Default::default()
             },
+            bill: BillUi::new(today),
             db,
             cfg,
             look,
@@ -818,6 +842,8 @@ impl App {
         self.set.lead = self.cfg.notifications.appointment_lead_min.to_string();
         self.set.habit_hour = self.cfg.notifications.habit_reminder_hour.to_string();
         self.set.overrides = self.cfg.overrides.clone();
+        self.set.bill_goal = num(self.cfg.billing.weekly_goal_h);
+        self.set.bill_round = self.cfg.billing.round_min.to_string();
         self.set.themes = palette::available(&config::themes_dir());
         if self.set.export_path.is_empty() {
             self.set.export_path = format!("~/pomolog-export-{}.json", self.today);
@@ -855,6 +881,7 @@ impl App {
         self.reload_board();
         self.reload_calendar();
         self.reload_sessions();
+        self.reload_billing();
     }
 
     pub fn reload_board(&mut self) {
@@ -1119,7 +1146,7 @@ impl App {
         }
     }
 
-    fn publish_status(&mut self) {
+    pub(super) fn publish_status(&mut self) {
         let t = &self.timer;
         let phase = t.phase();
         let (state, remaining, elapsed, planned, progress, open) = match &t.active {
@@ -1157,6 +1184,15 @@ impl App {
             completed_today: self.completed_today(),
             daily_goal: self.cfg.timer.daily_goal,
             text: dates::clock(if open { elapsed } else { remaining }),
+            bill_running: self.bill.running.is_some(),
+            bill_text: self
+                .bill
+                .running
+                .as_ref()
+                .map(|b| dates::human(b.duration_s(self.now)))
+                .unwrap_or_default(),
+            bill_week_h: self.bill_week_totals().rounded_h,
+            bill_goal_h: self.cfg.billing.weekly_goal_h.max(0.0),
         };
         if status != self.last_status {
             bridge::set_status(status.clone());
@@ -1287,6 +1323,7 @@ impl App {
                 self.quick_add(&title, due.as_deref(), board.as_deref())
             }
             Command::Event(text) => self.add_item_text(&text),
+            Command::BillToggle => return self.update(Message::Bill(BillMsg::Toggle)),
         }
         Task::none()
     }
@@ -1406,6 +1443,7 @@ impl App {
                 let fx = self.timer.tick(now);
                 self.apply(fx);
                 self.minute_warning();
+                self.bill_check_running();
                 self.poll_theme();
                 if self.last_data_check.elapsed().as_millis() >= 900 {
                     self.last_data_check = Instant::now();
@@ -1507,11 +1545,14 @@ impl App {
                         let n = self.items.iter().filter(|i| i.calendar_id == *id).count();
                         format!("Delete this calendar and its {n} item(s)?")
                     }
+                    ConfirmAction::DeleteBlock(_) => {
+                        "Delete this billable block and its tasks?".to_string()
+                    }
                     ConfirmAction::ImportData => {
                         "Importing replaces everything currently in Pomolog. Continue?".to_string()
                     }
                     ConfirmAction::WipeData => {
-                        "Delete all boards, cards, sessions, calendar items and habits? This cannot be undone."
+                        "Delete all boards, cards, sessions, calendar items, habits and billable time? This cannot be undone."
                             .to_string()
                     }
                 };
@@ -1529,6 +1570,7 @@ impl App {
                 return self.run(action);
             }
             Message::Noop => {}
+            Message::Bill(m) => return self.update_billing(m),
 
             Message::TimerToggle => {
                 let fx = self.timer.toggle(now());
@@ -1754,6 +1796,7 @@ impl App {
                 Task::none()
             }
             Action::Theme(name) => self.update(Message::SetTheme(name)),
+            Action::BillToggle => self.update(Message::Bill(BillMsg::Toggle)),
         }
     }
 
@@ -1768,6 +1811,15 @@ impl App {
         };
         all.push((toggle.into(), Action::TimerToggle));
         all.push(("Skip to next phase".into(), Action::TimerSkip));
+        all.push((
+            if self.bill.running.is_some() {
+                "Stop billing"
+            } else {
+                "Start billing"
+            }
+            .into(),
+            Action::BillToggle,
+        ));
         all.push(("Toggle zen mode".into(), Action::Zen));
         all.extend(
             View::ALL
@@ -1877,6 +1929,20 @@ impl App {
             Field::ExportPath => self.set.export_path = v,
             Field::ImportPath => self.set.import_path = v,
             Field::SetThemeName => self.set.theme_name = v,
+            Field::BillTask => self.bill.task = v,
+            Field::BillFrom => self.bill.from = v,
+            Field::BillTo => self.bill.to = v,
+            Field::BillFolder => self.bill.folder = v,
+            Field::BillDate | Field::BillStart | Field::BillEnd | Field::BillNewTask => {
+                if let Modal::Bill(e) = &mut self.modal {
+                    match f {
+                        Field::BillDate => e.date = v,
+                        Field::BillStart => e.start = v,
+                        Field::BillEnd => e.end = v,
+                        _ => e.new_task = v,
+                    }
+                }
+            }
             Field::SetFocus
             | Field::SetShort
             | Field::SetLong
@@ -1885,6 +1951,8 @@ impl App {
             | Field::SetFont
             | Field::SetLead
             | Field::SetHabitHour
+            | Field::SetBillGoal
+            | Field::SetBillRound
             | Field::Override(_) => self.settings_field(f, v),
         }
     }
@@ -1936,6 +2004,23 @@ impl App {
             Field::HabitQty(id) => self.habit_qty_submit(id),
             Field::ManualMin => self.manual_add(),
             Field::IcsPath => return self.update(Message::IcsImport),
+            Field::BillTask => {
+                self.bill_add_running_task();
+                return iced::widget::operation::focus("bill-task");
+            }
+            Field::BillNewTask => {
+                // Enter on an empty line saves, so a block can be done from
+                // the keyboard.
+                let empty = matches!(&self.modal, Modal::Bill(e) if e.new_task.trim().is_empty());
+                if empty {
+                    return self.update(Message::Bill(BillMsg::Save));
+                }
+                self.bill_new_task_submit();
+                return iced::widget::operation::focus("bill-new-task");
+            }
+            Field::BillDate | Field::BillStart | Field::BillEnd => {
+                return self.update(Message::Bill(BillMsg::Save));
+            }
             _ => {}
         }
         Task::none()
@@ -1990,6 +2075,12 @@ impl App {
                 let res = self.db.delete_calendar(id);
                 self.check(res);
                 self.reload_calendar();
+            }
+            ConfirmAction::DeleteBlock(id) => {
+                let res = crate::core::billing::delete(&self.db, id);
+                self.check(res);
+                self.reload_billing();
+                self.publish_status();
             }
             ConfirmAction::ImportData => self.import_data(),
             ConfirmAction::WipeData => {

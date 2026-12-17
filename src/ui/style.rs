@@ -399,6 +399,10 @@ const ICONS: &[(&str, &str)] = &[
         r#"<path d="M5 20V11M11 20V4M17 20v-7M2.5 20h19"/>"#,
     ),
     (
+        "billing",
+        r#"<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3"/>"#,
+    ),
+    (
         "settings",
         r#"<path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h10M20 18h0"/><circle cx="15" cy="6" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="17" cy="18" r="2.2"/>"#,
     ),

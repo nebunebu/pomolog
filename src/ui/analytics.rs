@@ -307,6 +307,7 @@ impl App {
                 },
                 trend
             ),
+            self.bill_weekly_chart(p),
             half(
                 p,
                 wide,

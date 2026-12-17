@@ -82,6 +82,19 @@ impl ksni::Tray for PomoTray {
         } else {
             lines.push(format!("{} sessions today", s.completed_today));
         }
+        let week = crate::core::billing::fmt_h(s.bill_week_h);
+        let mut bill = if s.bill_goal_h > 0.0 {
+            format!(
+                "Billable {week} / {} h this week",
+                crate::core::billing::fmt_h(s.bill_goal_h)
+            )
+        } else {
+            format!("Billable {week} h this week")
+        };
+        if s.bill_running {
+            bill = format!("{bill} · billing {}", s.bill_text);
+        }
+        lines.push(bill);
         ToolTip {
             icon_name: String::new(),
             icon_pixmap: Vec::new(),
@@ -118,6 +131,16 @@ impl ksni::Tray for PomoTray {
             item(toggle, Command::Toggle, true),
             item("Skip", Command::Skip, true),
             item("Abandon", Command::Abandon, active),
+            MenuItem::Separator,
+            item(
+                if self.status.bill_running {
+                    "Stop billing"
+                } else {
+                    "Start billing"
+                },
+                Command::BillToggle,
+                true,
+            ),
             MenuItem::Separator,
             item("Show window", Command::Show { view: None }, true),
             item("Quit", Command::Quit, true),

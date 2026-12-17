@@ -993,6 +993,26 @@ fn every_view_and_dialog_builds() {
     c.tags = "a,b,c,d,e".into();
     app.db.update_card(&c).unwrap();
     add_card(&mut app, ListKind::Done, "done");
+    {
+        use crate::core::billing;
+        let d = app.today - Duration::days(1);
+        let at = |h, m| d.and_hms_opt(h, m, 0).unwrap();
+        billing::insert(&app.db, at(9, 0), at(9, 7), &[]).unwrap();
+        billing::insert(
+            &app.db,
+            at(23, 0),
+            at(23, 59) + Duration::hours(1),
+            &[
+                "Ünïcödé 日本語 a rather long task line".into(),
+                "<b>".into(),
+            ],
+        )
+        .unwrap();
+        billing::start(&app.db, now() - Duration::hours(4)).unwrap();
+        app.reload_billing();
+        app.bill.week = dates::week_start(d);
+        app.reload_billing();
+    }
     send(
         &mut app,
         Message::TimerCard(Choice {
@@ -1057,6 +1077,12 @@ fn every_view_and_dialog_builds() {
     let _ = app.view(w);
     app.modal = Modal::Keys;
     let _ = app.view(w);
+    send(&mut app, Message::Bill(crate::ui::billing::BillMsg::Toggle));
+    assert!(matches!(app.modal, Modal::Bill(_)));
+    type_in(&mut app, Field::BillNewTask, "ü");
+    let _ = app.view(w);
+    send(&mut app, Message::Bill(crate::ui::billing::BillMsg::New));
+    let _ = app.view(w);
     send(&mut app, Message::CalendarNew);
     type_in(&mut app, Field::CalendarName, "Work");
     type_in(&mut app, Field::CalendarTz, "Eastern");
@@ -1083,4 +1109,70 @@ fn every_view_and_dialog_builds() {
     app.toast("Something happened", true);
     app.view = View::Board;
     let _ = app.view(w);
+}
+
+#[test]
+fn billing_start_task_stop_and_edit() {
+    use crate::core::billing;
+    use crate::ui::billing::BillMsg;
+    let mut app = app();
+    send(&mut app, Message::Bill(BillMsg::Toggle));
+    assert!(app.bill.running.is_some());
+
+    type_in(&mut app, Field::BillTask, "Client call");
+    send(&mut app, Message::Submit(Field::BillTask));
+    assert!(app.bill.task.is_empty());
+    assert_eq!(app.bill.running.as_ref().unwrap().tasks, ["Client call"]);
+
+    // Stopping opens the block so the rest of what was done can be noted.
+    send(&mut app, Message::Bill(BillMsg::Toggle));
+    assert!(app.bill.running.is_none());
+    let Modal::Bill(e) = &app.modal else {
+        panic!("the stopped block opens for editing")
+    };
+    let id = e.id.unwrap();
+    type_in(&mut app, Field::BillNewTask, "Reviewed PR");
+    send(&mut app, Message::Submit(Field::BillNewTask));
+    type_in(&mut app, Field::BillStart, "9:00");
+    type_in(&mut app, Field::BillEnd, "9:38");
+    let today = app.today.to_string();
+    type_in(&mut app, Field::BillDate, &today);
+    send(&mut app, Message::Bill(BillMsg::Save));
+    assert!(matches!(app.modal, Modal::None), "{:?}", app.toast);
+
+    let b = billing::block(&app.db, id).unwrap().unwrap();
+    assert_eq!(b.tasks, ["Client call", "Reviewed PR"]);
+    assert_eq!(b.duration_s(app.now), 38 * 60);
+    assert_eq!(app.bill_week_totals().rounded_h, 0.75);
+
+    send(&mut app, Message::Ask(ConfirmAction::DeleteBlock(id)));
+    send(&mut app, Message::ConfirmYes);
+    assert!(app.bill.current.is_empty());
+}
+
+#[test]
+fn billing_block_added_by_hand_past_midnight() {
+    use crate::ui::billing::BillMsg;
+    let mut app = app();
+    send(&mut app, Message::Bill(BillMsg::New));
+    type_in(&mut app, Field::BillDate, "2026-12-15");
+    type_in(&mut app, Field::BillStart, "23:30");
+    type_in(&mut app, Field::BillEnd, "0:15");
+    send(&mut app, Message::Bill(BillMsg::Save));
+    assert!(matches!(app.modal, Modal::None));
+    let blocks = crate::core::billing::blocks_between(
+        &app.db,
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(),
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].duration_s(app.now), 45 * 60);
+
+    // An unreadable time is reported, not saved.
+    send(&mut app, Message::Bill(BillMsg::New));
+    type_in(&mut app, Field::BillStart, "soon");
+    send(&mut app, Message::Bill(BillMsg::Save));
+    assert!(matches!(app.modal, Modal::Bill(_)));
+    assert!(toast_is_error(&app));
 }

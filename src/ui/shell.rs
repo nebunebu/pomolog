@@ -129,6 +129,7 @@ impl App {
                 View::Calendar => self.view_calendar(p),
                 View::Habits => self.view_habits(p),
                 View::Analytics => self.view_analytics(p),
+                View::Billing => self.view_billing(p),
                 View::Settings => self.view_settings(p),
             };
             let pad = if self.wide() { p.u * 3.0 } else { p.u * 1.75 };
@@ -345,6 +346,7 @@ impl App {
             Modal::Item(i) => (460.0, self.item_editor(p, i)),
             Modal::Habit(h) => (480.0, self.habit_editor(p, h)),
             Modal::Calendar(c) => (420.0, self.calendar_editor(p, c)),
+            Modal::Bill(e) => (500.0, self.bill_editor(p, e)),
             Modal::Keys => (560.0, self.keys_help(p)),
             Modal::Prompt { title, value, .. } => (
                 380.0,
@@ -401,6 +403,7 @@ impl App {
                         Action::Zen => "zen",
                         Action::Intake(_) => "plus",
                         Action::Theme(_) => "moon",
+                        Action::BillToggle => "billing",
                     };
                     list = list.push(
                         button(

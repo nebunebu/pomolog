@@ -15,9 +15,10 @@ const HELP: [(&str, &[(&str, &str)]); 5] = [
         "ANYWHERE",
         &[
             (
-                "g d/t/b/c/h/a/s",
-                "go to Today, Timer, Board, Calendar, Habits, Analytics, Settings",
+                "g d/t/b/c/h/a/w/s",
+                "go to Today, Timer, Board, Calendar, Habits, Analytics, Billing (work), Settings",
             ),
+            ("B", "start or stop billing"),
             (":", "command palette (also Ctrl+K)"),
             ("/", "search the board"),
             ("Space", "start or pause the timer"),
@@ -88,6 +89,7 @@ impl App {
                 "c" => View::Calendar,
                 "h" => View::Habits,
                 "a" => View::Analytics,
+                "w" => View::Billing,
                 "s" => View::Settings,
                 _ => return Some(Task::none()),
             };
@@ -108,6 +110,7 @@ impl App {
                 self.modal = Modal::Keys;
                 return Some(Task::none());
             }
+            "B" => return Some(self.update(Message::Bill(super::billing::BillMsg::Toggle))),
             "/" => {
                 self.view = View::Board;
                 return Some(iced::widget::operation::focus("board-search"));

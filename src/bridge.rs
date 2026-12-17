@@ -16,7 +16,7 @@ pub enum Command {
     Abandon,
     Show {
         /// Optionally switch to a view: today, timer, board, calendar,
-        /// habits, analytics or settings.
+        /// habits, analytics, billing or settings.
         #[serde(default)]
         view: Option<String>,
     },
@@ -32,6 +32,9 @@ pub enum Command {
     /// Add a calendar item. Kept for command lines from before they wrote
     /// to the database themselves.
     Event(ItemText),
+    /// Start or stop a billable block (from the tray).
+    #[serde(rename = "bill-toggle")]
+    BillToggle,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -50,6 +53,18 @@ pub struct Status {
     pub daily_goal: u32,
     /// The time as shown in the app, e.g. "24:59".
     pub text: String,
+    /// A billable block is running.
+    #[serde(default)]
+    pub bill_running: bool,
+    /// How long the running block has run, for the tooltip.
+    #[serde(default)]
+    pub bill_text: String,
+    /// Billed hours this week, rounded per block.
+    #[serde(default)]
+    pub bill_week_h: f64,
+    /// 0 when there is no weekly goal.
+    #[serde(default)]
+    pub bill_goal_h: f64,
 }
 
 struct Channel {

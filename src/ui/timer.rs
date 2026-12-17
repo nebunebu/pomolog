@@ -270,6 +270,7 @@ impl App {
                 .spacing(6)
             ),
             section(p, "TODAY", summary),
+            self.bill_panel(p),
             section(
                 p,
                 "SESSIONS",
@@ -495,6 +496,7 @@ impl App {
         }
 
         let wide = self.wide();
+        let bill = self.bill_panel(p);
         let (focus, schedule, habits_box, tasks) = (
             section(p, "FOCUS", focus),
             section(p, "SCHEDULE", schedule),
@@ -506,14 +508,14 @@ impl App {
                 column![schedule, tasks]
                     .spacing(p.u * 2.0)
                     .width(Length::FillPortion(3)),
-                column![focus, habits_box]
+                column![focus, bill, habits_box]
                     .spacing(p.u * 2.0)
                     .width(Length::FillPortion(2)),
             ]
             .spacing(p.u * 2.0)
             .into()
         } else {
-            column![focus, schedule, habits_box, tasks]
+            column![focus, bill, schedule, habits_box, tasks]
                 .spacing(p.u * 1.5)
                 .into()
         };
